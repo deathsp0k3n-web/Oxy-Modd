@@ -147,6 +147,7 @@ do
                                         ability_esp = false,
                                         auto_parry = false,
                                         ball_debug = false,
+                                        ball_trail = false,
                                         auto_spam = false,
                                         random_target = false,
                                         unlock_all = false,
@@ -257,6 +258,9 @@ do
                                         "dot",
                                         "backwards",
                                         "slow",
+                                        "upwards",
+                                        "left",
+                                        "right",
                                         "random",
                                     }
                                     configStorage.normalize = function(inputValue)
@@ -1122,30 +1126,59 @@ do
                                     return inventoryUnlockManager.by_mouse()
                                 end
                                 curveController.get_cframe = function()
-                                    local cFrame = (currentCamera or Workspace.CurrentCamera).CFrame
+                                    local cam = currentCamera or Workspace.CurrentCamera
+                                    local camCF = cam and cam.CFrame or CFrame.new()
                                     local character = localPlayer.Character
-                                    local humanoidRootPart = character and character:FindFirstChild("HumanoidRootPart")
-                                    if not humanoidRootPart then
-                                        return cFrame
+                                    local hrp = character and character:FindFirstChild("HumanoidRootPart")
+                                    if not hrp then
+                                        return camCF
                                     end
-                                    local position = inventoryUnlockManager.current and inventoryUnlockManager.current.PrimaryPart and inventoryUnlockManager.current.PrimaryPart.Position or humanoidRootPart.Position + cFrame.LookVector * 1000
-                                    local unit = (position - humanoidRootPart.Position).Unit
-                                    local curveMethod = config.curve_method
-                                    if curveMethod == "dot" then
-                                        return CFrame.lookAt(humanoidRootPart.Position, position + createVector3(0, 1.75, 0))
+                                    local origin = hrp.Position
+                                    if not config.random_target then
+                                        inventoryUnlockManager.by_mouse()
                                     end
-                                    if curveMethod == "backwards" then
-                                        return createCFrame(humanoidRootPart.Position, humanoidRootPart.Position + -unit * 1000)
+                                    if not inventoryUnlockManager.current or not inventoryUnlockManager.current.PrimaryPart then
+                                        inventoryUnlockManager.closest()
                                     end
-                                    if curveMethod == "slow" then
-                                        return createCFrame(humanoidRootPart.Position, humanoidRootPart.Position + createVector3(0, -350, 0))
+                                    local current = inventoryUnlockManager.current
+                                    local targetPos
+                                    if current and current.Parent and current.PrimaryPart then
+                                        targetPos = current.PrimaryPart.Position
+                                    else
+                                        targetPos = origin + camCF.LookVector * 120
                                     end
-                                    if curveMethod == "random" then
-                                        local position2 = humanoidRootPart.Position
-                                        local primaryValue = 1000
-                                        return createCFrame(position2, position + createVector3(randomValue(-1000, 1000), randomValue(-350, 1000), randomValue(-1000, primaryValue)))
+                                    local toTarget = targetPos - origin
+                                    if toTarget.Magnitude < 0.05 then
+                                        toTarget = camCF.LookVector * 120
+                                        targetPos = origin + toTarget
                                     end
-                                    return cFrame
+                                    local unit = toTarget.Unit
+                                    local right = camCF.RightVector
+                                    local method = config.curve_method or "camera"
+                                    if method == "dot" then
+                                        return CFrame.lookAt(origin, targetPos + Vector3.new(0, 2, 0))
+                                    elseif method == "backwards" then
+                                        return CFrame.lookAt(origin, origin - unit * 500)
+                                    elseif method == "slow" then
+                                        return CFrame.lookAt(origin, origin + Vector3.new(0, -450, 0))
+                                    elseif method == "upwards" then
+                                        return CFrame.lookAt(origin, origin + Vector3.new(0, 450, 0))
+                                    elseif method == "left" then
+                                        return CFrame.lookAt(origin, origin + right * -500 + unit * 50)
+                                    elseif method == "right" then
+                                        return CFrame.lookAt(origin, origin + right * 500 + unit * 50)
+                                    elseif method == "random" then
+                                        local picks = {
+                                            function() return CFrame.lookAt(origin, targetPos + Vector3.new(0, 2, 0)) end,
+                                            function() return CFrame.lookAt(origin, origin - unit * 500) end,
+                                            function() return CFrame.lookAt(origin, origin + Vector3.new(0, 450, 0)) end,
+                                            function() return CFrame.lookAt(origin, origin + right * -500 + unit * 50) end,
+                                            function() return CFrame.lookAt(origin, origin + right * 500 + unit * 50) end,
+                                            function() return CFrame.lookAt(origin, targetPos + Vector3.new(randomValue(-700, 700), randomValue(50, 600), randomValue(-700, 700))) end,
+                                        }
+                                        return picks[randomValue(1, #picks)]()
+                                    end
+                                    return CFrame.lookAt(origin, origin + camCF.LookVector * 250)
                                 end
                                 curveController.sync_dropdown = function(inputValue)
                                     curveController.syncing = true
@@ -1320,8 +1353,15 @@ do
                                 end
                                 parryController.fire = function(inputValue)
                                     local cam = currentCamera or Workspace.CurrentCamera
-                                    if not config.random_target then
+                                    if config.random_target then
+                                        if not inventoryUnlockManager.current then
+                                            inventoryUnlockManager.pick_random()
+                                        end
+                                    else
                                         inventoryUnlockManager.by_mouse()
+                                    end
+                                    if not inventoryUnlockManager.current or not inventoryUnlockManager.current.PrimaryPart then
+                                        inventoryUnlockManager.closest()
                                     end
                                     local curveCFrame = curveController.get_cframe()
                                     local primaryPart = inventoryUnlockManager.current and inventoryUnlockManager.current.PrimaryPart
@@ -1422,55 +1462,69 @@ do
                                 button = nil,
                             }
                             ballState.curved = function(inputValue)
-                                local primaryValue = inputValue or ballState.get()
-                                if primaryValue then
-                                    local zoomies = primaryValue:FindFirstChild("zoomies")
-                                    if not zoomies then
-                                        return false
-                                    end
-                                    local secondaryValue = tick()
-                                    local value = dataPing:GetValue()
-                                    local vectorVelocity = zoomies.VectorVelocity
-                                    local unit = vectorVelocity.Unit
-                                    local position = localPlayer.Character.PrimaryPart.Position
-                                    local tertiaryValue = ballState.position(primaryValue)
-                                    local unit2 = (position - tertiaryValue).Unit
-                                    local quaternaryValue = unit2:Dot(unit)
-                                    local magnitude = vectorVelocity.Magnitude
-                                    local auxiliaryValue = minValue(magnitude / 100, 40)
-                                    local calculationA = quaternaryValue - unit2:Dot((unit - vectorVelocity).Unit)
-                                    local magnitude2 = (position - tertiaryValue).Magnitude
-                                    local calculationB = 0.5 - value / 1000
-                                    local calculationC = magnitude2 / magnitude - value / 1000
-                                    local calculationD = 15 - minValue(magnitude2 / 1000, 15) + auxiliaryValue
-                                    local candidateValue = 0.8
-                                    ballState.state.LerpRadians = helperFunction(ballState.state.LerpRadians, toRadians(arcSin(clampValue(quaternaryValue, -1, 1))), candidateValue)
-                                    if magnitude > 100 and calculationC > value / 10 then
-                                        calculationD = maxValue(calculationD - 15, 15)
-                                    end
-                                    if magnitude2 < calculationD then
-                                        return false
-                                    end
-                                    if calculationA < calculationB then
-                                        return true
-                                    end
-                                    if ballState.state.LerpRadians < 0.018 then
-                                        ballState.state.LastWarping = secondaryValue
-                                    end
-                                    if secondaryValue - ballState.state.LastWarping < calculationC / 1.5 then
-                                        return true
-                                    end
-                                    if secondaryValue - ballState.state.Curving < calculationC / 1.5 then
-                                        return true
-                                    end
-                                    return quaternaryValue < calculationB
-                                end
-                                if not (controlValueA >= 3245) then
+                                local ball = inputValue or ballState.get()
+                                if not ball then
                                     return false
                                 end
-                                while true do
-
+                                local zoomies = ball:FindFirstChild("zoomies")
+                                if not zoomies then
+                                    return false
                                 end
+                                local character = localPlayer.Character
+                                local root = character and character.PrimaryPart
+                                if not root then
+                                    return false
+                                end
+                                local now = tick()
+                                local ping = dataPing:GetValue()
+                                local vel = zoomies.VectorVelocity
+                                local speed = vel.Magnitude
+                                if speed < 18 then
+                                    return false
+                                end
+                                local ballPos = ballState.position(ball)
+                                local toPlayer = root.Position - ballPos
+                                local dist = toPlayer.Magnitude
+                                if dist < 0.15 then
+                                    return false
+                                end
+                                local toPlayerUnit = toPlayer.Unit
+                                local velUnit = vel.Unit
+                                local dot = toPlayerUnit:Dot(velUnit)
+                                local lateral = (vel - toPlayerUnit * vel:Dot(toPlayerUnit)).Magnitude
+                                local lateralRatio = lateral / speed
+                                local tth = dist / speed - ping / 1000
+                                ballState.state.LerpRadians = helperFunction(ballState.state.LerpRadians, toRadians(arcSin(clampValue(dot, -1, 1))), 0.7)
+
+                                -- HUGE curve: always detect, even close (anticurve cases)
+                                if lateralRatio > 0.58 and dot < 0.25 then
+                                    return true
+                                end
+                                if lateralRatio > 0.65 then
+                                    return true
+                                end
+                                if speed > 80 and math.abs(vel.Y) > speed * 0.55 and dist > 5 then
+                                    return true
+                                end
+
+                                -- mild curve: only mid/far to avoid FP in normal close trades
+                                if dist < 8 then
+                                    return false
+                                end
+                                if now - (ballState.state.Curving or 0) < clampValue(tth * 0.8, 0.12, 0.32) and lateralRatio > 0.30 and dot < 0.42 then
+                                    return true
+                                end
+                                if ballState.state.LerpRadians < 0.014 and lateralRatio > 0.38 and dist > 10 then
+                                    ballState.state.LastWarping = now
+                                    return true
+                                end
+                                if lateralRatio > 0.48 and dot < 0.30 and dist > 10 then
+                                    return true
+                                end
+                                if dot < (0.42 - ping / 1500) and lateralRatio > 0.36 and dist > 11 then
+                                    return true
+                                end
+                                return false
                             end
                             ballState.props = function()
                                 local primaryValue = ballState.get()
@@ -1619,46 +1673,77 @@ do
                                 if not character then
                                     return
                                 end
-                                local primaryValue = tick()
-                                if parryState.debounce or primaryValue < parryState.until_at then
+                                local now = tick()
+                                if parryState.debounce or now < parryState.until_at then
                                     return
                                 end
                                 local position = character.Position
-                                local secondaryValue = clampValue(dataPing:GetValue() / 10 / 10, 5, 17)
-                                local attribute = ballState.get()
-                                attribute = attribute and attribute:GetAttribute("target")
+                                local ping = dataPing:GetValue()
+                                local pingStuds = clampValue(ping / 100, 5, 18)
                                 local tornado = runtime:FindFirstChild("Tornado")
-                                local attribute2 = tornado and (tornado:GetAttribute("TornadoTime") or 1)
-                                local position2 = ballState.position
-                                local curved = ballState.curved
-                                for _, tertiaryValue in ballState.get_all() do
-                                    if not tertiaryValue then
-                                        return
-                                    end
-                                    local quaternaryValue = tertiaryValue:FindFirstChild("zoomies")
-                                    if not quaternaryValue then
-                                        return
-                                    end
-                                    local attribute3 = tertiaryValue:GetAttribute("target")
-                                    local magnitude = quaternaryValue.VectorVelocity.Magnitude
-                                    local magnitude2 = (position - position2(tertiaryValue)).Magnitude
-                                    local auxiliaryValue = 0.002
-                                    local accuracy = parryState.accuracy
-                                    local calculationA = (2.4 + minValue(maxValue(magnitude - 9.5, 0), 650) * auxiliaryValue) * accuracy
-                                    if tertiaryValue:FindFirstChild("AeroDynamicSlashVFX") then
-                                        Debris:AddItem(tertiaryValue.AeroDynamicSlashVFX, 0)
-                                        ballState.state.AerodynamicTime = primaryValue
-                                    end
-                                    if tornado and primaryValue - ballState.state.AerodynamicTime < attribute2 + 0.314159 then
-                                        return
-                                    end
-                                    if attribute == name and curved(tertiaryValue) then
-                                        return
-                                    end
-                                    if attribute3 == name and magnitude2 <= secondaryValue + maxValue(magnitude / calculationA, 9.5) and parryState.accuracy * 0.8 then
-                                        parryController.fire()
-                                        parryState.debounce = true
-                                        parryState.until_at = primaryValue + 1
+                                local tornadoTime = tornado and (tornado:GetAttribute("TornadoTime") or 1)
+                                local slider = clampValue(config.accuracy or 100, 1, 100)
+                                local loose = 1 - (slider / 100)
+                                local acc = 0.7 + (slider / 100) * 0.9
+                                for _, ball in ballState.get_all() do
+                                    if ball then
+                                        local zoomies = ball:FindFirstChild("zoomies")
+                                        if zoomies then
+                                            local targetAttr = ball:GetAttribute("target")
+                                            if targetAttr == name then
+                                                local speed = zoomies.VectorVelocity.Magnitude
+                                                if speed < 1 then
+                                                    speed = maxValue(ball.AssemblyLinearVelocity.Magnitude, 1)
+                                                end
+                                                local ballPos = ballState.position(ball)
+                                                local dist = (position - ballPos).Magnitude
+                                                if ball:FindFirstChild("AeroDynamicSlashVFX") then
+                                                    Debris:AddItem(ball.AeroDynamicSlashVFX, 0)
+                                                    ballState.state.AerodynamicTime = now
+                                                end
+                                                if not (tornado and now - ballState.state.AerodynamicTime < (tornadoTime or 1) + 0.314159) then
+                                                    local isCurve = ballState.curved(ball)
+                                                    local speedFactor = (2.4 + minValue(maxValue(speed - 9.5, 0), 650) * 0.002) * acc
+                                                    local reach = pingStuds + maxValue(speed / maxValue(speedFactor, 0.35), 9.5)
+                                                    reach = reach + loose * 4.5
+
+                                                    if isCurve then
+                                                        local toPlayer = position - ballPos
+                                                        local lat = 0
+                                                        local v = zoomies.VectorVelocity
+                                                        if toPlayer.Magnitude > 0.1 and v.Magnitude > 1 then
+                                                            local u = toPlayer.Unit
+                                                            lat = (v - u * v:Dot(u)).Magnitude / v.Magnitude
+                                                        end
+                                                        -- bigger curve => later parry (stronger anticurve)
+                                                        local curveMul = 0.34 + (slider / 100) * 0.14
+                                                        if lat > 0.55 then
+                                                            curveMul = curveMul * 0.72
+                                                        elseif lat > 0.45 then
+                                                            curveMul = curveMul * 0.82
+                                                        end
+                                                        -- close + huge curve: even later
+                                                        if dist < 12 and lat > 0.5 then
+                                                            curveMul = curveMul * 0.75
+                                                        end
+                                                        reach = reach * curveMul
+                                                        if dist <= reach then
+                                                            parryController.fire()
+                                                            parryState.debounce = true
+                                                            parryState.until_at = now + 1
+                                                            return
+                                                        end
+                                                    else
+                                                        if dist <= reach then
+                                                            parryController.fire()
+                                                            parryState.debounce = true
+                                                            parryState.until_at = now + 1
+                                                            return
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
                                     end
                                 end
                             end
@@ -1695,6 +1780,9 @@ do
                                 end
                             end)
                             remotes.ParrySuccess.OnClientEvent:Connect(function()
+                                if spamController and spamController.note_success then
+                                    pcall(spamController.note_success)
+                                end
                                 local character = localPlayer.Character
                                 if not character or not character:IsDescendantOf(Workspace) then
                                     return
@@ -1752,10 +1840,10 @@ do
                                 end
                             end)
                             parrySection:AddSlider("accuracy", 1, 100, config.accuracy or 100, function(accuracy)
-                                parryState.accuracy = (accuracy - 1) * 0.015151515151515152
+                                parryState.accuracy = 0.35 + (accuracy / 100) * 1.15
                                 config.accuracy = accuracy
                             end)
-                            parryState.accuracy = (config.accuracy - 1) * 0.015151515151515152
+                            parryState.accuracy = 0.35 + ((config.accuracy or 100) / 100) * 1.15
                         end
                         parrySection:AddToggle("random target", config.random_target or false, function(randomTarget)
                             spawnTask(function()
@@ -1773,13 +1861,19 @@ do
                             [Enum.KeyCode.Two] = "dot",
                             [Enum.KeyCode.Three] = "backwards",
                             [Enum.KeyCode.Four] = "slow",
-                            [Enum.KeyCode.Five] = "random",
+                            [Enum.KeyCode.Five] = "upwards",
+                            [Enum.KeyCode.Six] = "left",
+                            [Enum.KeyCode.Seven] = "right",
+                            [Enum.KeyCode.Eight] = "random",
                         }
                         curveController.dropdown = curve:AddDropdown("curve method", {
                             "camera",
                             "dot",
                             "backwards",
                             "slow",
+                            "upwards",
+                            "left",
+                            "right",
                             "random",
                         }, config.curve_method or "camera", function(curveMethod)
                             local syncing = curveController.syncing
@@ -1872,7 +1966,7 @@ do
                         end
                         triggerbotState.update_button = function()
                             if triggerbotState.button then
-                                triggerbotState.button.Text = triggerbotState.on and "triggerbot [on]" or "triggerbot [off]"
+                                triggerbotState.button.Text = triggerbotState.on and "TB ON" or "TB OFF"
                             end
                         end
                         triggerbotState.set = function(inputValue)
@@ -1916,17 +2010,32 @@ do
                         spamController.lastTick = 0
                         spamController.prevBallDist = math.huge
                         spamController.lastVel = Vector3.zero
-                        spamController.lastSpeed = 0
                         spamController.clashUntil = 0
-                        spamController.lastTarget = nil
-                        spamController.lastFireDist = 99
-                        spamController.awayFrames = 0
+                        spamController.nextFireAt = 0
+                        spamController.successTimes = {}
+                        spamController.successCount = 0
+
+                        spamController.note_success = function()
+                            local now = tick()
+                            local t = spamController.successTimes
+                            insertIntoTable(t, now)
+                            local i = 1
+                            while i <= #t do
+                                if now - t[i] > 0.55 then
+                                    table.remove(t, i)
+                                else
+                                    i = i + 1
+                                end
+                            end
+                            spamController.successCount = #t
+                        end
 
                         spamController.auto_check = function()
                             local ball = ballState.get()
                             if not ball then
                                 spamController.clashUntil = 0
-                                spamController.awayFrames = 0
+                                spamController.nextFireAt = 0
+                                spamController.prevBallDist = math.huge
                                 return
                             end
 
@@ -1943,122 +2052,137 @@ do
 
                             local now = tick()
                             local dt = now - (spamController.lastTick > 0 and spamController.lastTick or now)
-                            if dt <= 0 or dt > 0.08 then dt = 0.016 end
+                            if dt <= 0 then dt = 0.016 end
+                            if dt > 0.2 then dt = 0.05 end
                             spamController.lastTick = now
 
                             local ballPos = ballState.position(ball)
                             local rootPos = root.Position
                             local offset = rootPos - ballPos
                             local ballDist = offset.Magnitude
+                            local isTarget = (attr == name)
+                            local isCurve = ballState.curved(ball)
+
+                            inventoryUnlockManager.closest()
+                            local target = inventoryUnlockManager.current
+                            local enemyDist = 999
+                            if target and target.PrimaryPart then
+                                enemyDist = localPlayer:DistanceFromCharacter(target.PrimaryPart.Position)
+                            end
+
+                            local st = spamController.successTimes
+                            local si = 1
+                            while si <= #st do
+                                if now - st[si] > 0.55 then
+                                    table.remove(st, si)
+                                else
+                                    si = si + 1
+                                end
+                            end
+                            spamController.successCount = #st
+                            local highCpsClose = spamController.successCount >= 3 and enemyDist <= 20 and ballDist <= 8.5
+
+                            if ballDist > 10 then
+                                spamController.clashUntil = 0
+                                spamController.nextFireAt = 0
+                                spamController.prevBallDist = math.huge
+                                spamController.lastVel = Vector3.zero
+                                return
+                            end
 
                             local vel = ball.AssemblyLinearVelocity
                             local speed = vel.Magnitude
-                            if speed < 0.5 then
+                            if speed < 1 then
                                 vel = zoomies.VectorVelocity
                                 speed = vel.Magnitude
                             end
-                            if speed < 6 then return end
-                            spamController.lastSpeed = speed
+                            if speed < 5 then return end
 
-                            local velUnit = vel.Unit
                             local dirUnit = offset.Magnitude > 0.001 and offset.Unit or Vector3.zero
-                            local dot = dirUnit:Dot(velUnit)
-
-                            local isTarget = (attr == name)
-                            local targetChanged = spamController.lastTarget ~= nil and spamController.lastTarget ~= attr
-                            spamController.lastTarget = attr
-
-                            local radialSpeed = speed * math.max(dot, 0.02)
-                            local closingRate = (spamController.prevBallDist - ballDist) / dt
-                            if spamController.prevBallDist == math.huge then closingRate = 0 end
+                            local dot = dirUnit:Dot(vel.Unit)
+                            local radialSpeed = speed * math.max(dot, 0.04)
+                            local closingRate = 0
+                            if spamController.prevBallDist < math.huge then
+                                closingRate = (spamController.prevBallDist - ballDist) / dt
+                            end
                             spamController.prevBallDist = ballDist
 
-                            local rawPing = dataPing:GetValue()
-                            local pingSec = clampValue(rawPing / 1000, 0.005, 0.22)
-                            local predictTime = pingSec * 0.95 + 0.008
-                            local predictedDist = ballDist - radialSpeed * predictTime
-
-                            local accel = 0
-                            if spamController.lastVel.Magnitude > 1 then
-                                accel = (vel - spamController.lastVel).Magnitude / dt
-                            end
+                            local pingSec = clampValue(dataPing:GetValue() / 1000, 0.004, 0.30)
+                            local predictedDist = ballDist - radialSpeed * (pingSec + 0.014)
                             spamController.lastVel = vel
+
+                            -- curve-aware dynamic thresholds
+                            local maxDist, maxPred, minDot, minClose, fireCd
+                            if isCurve and not highCpsClose then
+                                maxDist = 5.2 + clampValue(speed / 500, 0, 1.2) + pingSec * 3
+                                maxPred = 4.4 + clampValue(speed / 550, 0, 1.0) + pingSec * 3.5
+                                minDot = 0.12
+                                minClose = 0.55
+                                fireCd = 0.016
+                            else
+                                maxDist = 8.5 + clampValue(speed / 300, 0, 2.0) + pingSec * 6
+                                maxPred = 7.8 + clampValue(speed / 340, 0, 2.0) + pingSec * 7
+                                minDot = 0.0
+                                minClose = 0.05
+                                fireCd = highCpsClose and 0.008 or 0.010
+                            end
+
+                            if isTarget then
+                                spamController.clashUntil = now + (isCurve and 0.35 or 0.50)
+                            elseif spamController.lastAutoFire > 0 and (now - spamController.lastAutoFire) < 0.40 then
+                                spamController.clashUntil = math.max(spamController.clashUntil, now + 0.35)
+                            end
 
                             local inClash = now < spamController.clashUntil
 
                             if inClash then
-                                local leaving = false
-                                if ballDist > 12 then
-                                    leaving = true
-                                elseif not isTarget and ballDist > 9 and dot < -0.15 and closingRate < -1.5 then
-                                    leaving = true
-                                elseif not isTarget and ballDist > 10 and predictedDist > 10.5 then
-                                    leaving = true
-                                elseif speed < 4 and ballDist > 7 then
-                                    leaving = true
-                                end
-
-                                if leaving then
-                                    spamController.awayFrames = spamController.awayFrames + 1
-                                else
-                                    spamController.awayFrames = 0
-                                end
-
-                                if spamController.awayFrames >= 5 then
+                                if ballDist > 10 then
                                     spamController.clashUntil = 0
-                                    spamController.awayFrames = 0
+                                    spamController.nextFireAt = 0
                                     return
                                 end
-
-                                if ballDist > 11 then return end
-                                if now - spamController.lastAutoFire < 0.026 then return end
-
-                                inventoryUnlockManager.closest()
-                                if not inventoryUnlockManager.current or not inventoryUnlockManager.current.PrimaryPart then return end
-
+                                if isCurve and not highCpsClose and ballDist > maxDist then
+                                    return
+                                end
+                                if not highCpsClose and not isTarget and ballDist > 6 and dot < -0.05 then
+                                    spamController.clashUntil = 0
+                                    spamController.nextFireAt = 0
+                                    return
+                                end
+                                if now < spamController.nextFireAt then return end
+                                if not target or not target.PrimaryPart then return end
                                 spamController.lastAutoFire = now
                                 spamController.last_auto = now
-                                spamController.lastFireDist = ballDist
-                                spamController.clashUntil = math.max(spamController.clashUntil, now + 0.60)
+                                spamController.nextFireAt = now + fireCd
+                                spamController.clashUntil = math.max(spamController.clashUntil, now + 0.40)
                                 parryController.fire(true)
                                 return
                             end
 
-                            spamController.awayFrames = 0
-
                             if not isTarget then return end
-                            if ballDist > 8.0 then return end
-                            if predictedDist > 7.0 then return end
-                            if ballState.curved(ball) then return end
-                            if dot < 0.10 then return end
-                            if closingRate < 0.4 then return end
-                            if speed < 10 then return end
+                            if ballDist > maxDist then return end
+                            if predictedDist > maxPred then return end
+                            if dot < minDot then return end
+                            if closingRate < minClose and ballDist > 5 then return end
+                            if enemyDist > 40 then return end
 
                             local timeToHit = radialSpeed > 1 and (math.max(predictedDist, 0.1) / radialSpeed) or math.huge
-                            local reactionWindow = pingSec + 0.012 + clampValue(accel / 1300, 0, 0.020)
-                            if timeToHit > reactionWindow * 1.55 and ballDist > 5.0 then return end
+                            local reactMul = isCurve and 1.15 or 2.0
+                            if timeToHit > (pingSec + 0.012) * reactMul and ballDist > (isCurve and 3.5 or 4.0) then return end
 
-                            inventoryUnlockManager.closest()
-                            local target = inventoryUnlockManager.current
-                            if not target or not target.PrimaryPart then return end
-
-                            local targetDist = localPlayer:DistanceFromCharacter(target.PrimaryPart.Position)
-                            if targetDist > 30 then return end
-
-                            if now - spamController.lastAutoFire < 0.032 then return end
+                            if now - spamController.lastAutoFire < fireCd then return end
 
                             spamController.lastAutoFire = now
                             spamController.last_auto = now
-                            spamController.lastFireDist = ballDist
-                            spamController.clashUntil = now + 0.80
-                            spamController.awayFrames = 0
+                            spamController.clashUntil = now + (isCurve and 0.35 or 0.50)
+                            spamController.nextFireAt = now + fireCd
                             parryController.fire(true)
                         end
 
                         spamController.set_auto = function(autoSpam)
                             config.auto_spam = autoSpam
                             if autoSpam then
-                                runtimeConnections.auto_spam = preSimulation:Connect(spamController.auto_check)
+                                runtimeConnections.auto_spam = heartbeat:Connect(spamController.auto_check)
                             elseif runtimeConnections.auto_spam then
                                 runtimeConnections.auto_spam:Disconnect()
                                 runtimeConnections.auto_spam = nil
@@ -2079,7 +2203,7 @@ do
                         end
                         spamController.update_button = function()
                             if spamController.mobile_button then
-                                spamController.mobile_button.Text = spamController.manual_on and "manual spam [on]" or "manual spam [off]"
+                                spamController.mobile_button.Text = spamController.manual_on and "SPAM ON" or "SPAM OFF"
                             end
                         end
                         spamController.set_manual = function(inputValue)
@@ -2186,14 +2310,15 @@ do
                                         Name = inputValue,
                                         AnchorPoint = createVector2(1, 0.5),
                                         Position = secondaryInput,
-                                        Size = fromOffset(130, 44),
+                                        Size = fromOffset(150, 48),
                                         BackgroundColor3 = colorFromRGB(22, 22, 22),
                                         BorderSizePixel = 0,
                                         AutoButtonColor = false,
                                         FontFace = Font.new("rbxasset://fonts/families/GothamSSm.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal),
                                         TextColor3 = colorFromRGB(255, 255, 255),
-                                        TextSize = 16,
-                                        TextWrapped = false,
+                                        TextSize = 13,
+                                        TextScaled = true,
+                                        TextWrapped = true,
                                         ZIndex = 2,
                                         Parent = ScreenGui,
                                     })
@@ -2258,11 +2383,11 @@ do
                                     end)
                                     return primaryValue
                                 end
-                                triggerbotState.button = helperFunction("Triggerbot", createUDim2(1, -280, 0.5, 0), function()
+                                triggerbotState.button = helperFunction("Triggerbot", createUDim2(1, -320, 0.5, 0), function()
                                     triggerbotState.set(not triggerbotState.on)
                                 end)
                                 triggerbotState.button.Visible = config.mobile_triggerbot_button
-                                spamController.mobile_button = helperFunction("ManualSpam", createUDim2(1, -140, 0.5, 0), function()
+                                spamController.mobile_button = helperFunction("ManualSpam", createUDim2(1, -160, 0.5, 0), function()
                                     spamController.set_manual(not spamController.manual_on)
                                 end)
                             end
@@ -3484,62 +3609,181 @@ do
                     end
                     do
                         local ScreenGui = nil
+                        local trailFolder = nil
+                        local trailConnections = {}
+                        local activeTrails = {}
+
+                        local function clearBallTrails()
+                            for _, t in pairs(activeTrails) do
+                                pcall(function()
+                                    if t and t.Parent then t:Destroy() end
+                                end)
+                            end
+                            table.clear(activeTrails)
+                        end
+
+                        local function makeTrail(parent, att0, att1, width0, width1)
+                            local trail = Instance.new("Trail")
+                            trail.Attachment0 = att0
+                            trail.Attachment1 = att1
+                            trail.Color = ColorSequence.new(Color3.fromRGB(255, 220, 140))
+                            trail.Transparency = NumberSequence.new({
+                                NumberSequenceKeypoint.new(0, 0.15),
+                                NumberSequenceKeypoint.new(0.5, 0.45),
+                                NumberSequenceKeypoint.new(1, 1),
+                            })
+                            trail.Lifetime = 0.35
+                            trail.MinLength = 0.05
+                            trail.MaxLength = 12
+                            trail.WidthScale = NumberSequence.new({
+                                NumberSequenceKeypoint.new(0, width0),
+                                NumberSequenceKeypoint.new(1, width1),
+                            })
+                            trail.FaceCamera = true
+                            trail.LightEmission = 0.7
+                            trail.LightInfluence = 0.15
+                            trail.Parent = parent
+                            return trail
+                        end
+
+                        local function attachBallTrails(ball)
+                            if not ball or activeTrails[ball] then return end
+                            local part = ball:IsA("BasePart") and ball or ball.PrimaryPart or ball:FindFirstChildWhichIsA("BasePart")
+                            if not part then return end
+                            local folder = Instance.new("Folder")
+                            folder.Name = "OxyTrails"
+                            folder.Parent = ball
+                            local a1 = Instance.new("Attachment")
+                            a1.Name = "T0"
+                            a1.Position = Vector3.new(0, 0.55, 0)
+                            a1.Parent = part
+                            local a2 = Instance.new("Attachment")
+                            a2.Name = "T1"
+                            a2.Position = Vector3.new(0, -0.55, 0)
+                            a2.Parent = part
+                            local a3 = Instance.new("Attachment")
+                            a3.Name = "T2"
+                            a3.Position = Vector3.new(0.45, 0.25, 0)
+                            a3.Parent = part
+                            local a4 = Instance.new("Attachment")
+                            a4.Name = "T3"
+                            a4.Position = Vector3.new(-0.45, -0.25, 0)
+                            a4.Parent = part
+                            local a5 = Instance.new("Attachment")
+                            a5.Name = "T4"
+                            a5.Position = Vector3.new(0.25, 0.45, 0.35)
+                            a5.Parent = part
+                            local a6 = Instance.new("Attachment")
+                            a6.Name = "T5"
+                            a6.Position = Vector3.new(-0.25, -0.45, -0.35)
+                            a6.Parent = part
+                            local a7 = Instance.new("Attachment")
+                            a7.Name = "T6"
+                            a7.Position = Vector3.new(-0.35, 0.35, 0.25)
+                            a7.Parent = part
+                            local a8 = Instance.new("Attachment")
+                            a8.Name = "T7"
+                            a8.Position = Vector3.new(0.35, -0.35, -0.25)
+                            a8.Parent = part
+                            local trails = {
+                                makeTrail(folder, a1, a2, 1.1, 0.15),
+                                makeTrail(folder, a3, a4, 0.9, 0.12),
+                                makeTrail(folder, a5, a6, 0.85, 0.1),
+                                makeTrail(folder, a7, a8, 0.8, 0.1),
+                            }
+                            activeTrails[ball] = folder
+                        end
+
+                        local function syncBallTrails()
+                            if not config.ball_trail then
+                                clearBallTrails()
+                                return
+                            end
+                            local seen = {}
+                            for _, ball in ballState.get_all() do
+                                seen[ball] = true
+                                attachBallTrails(ball)
+                            end
+                            for ball, folder in pairs(activeTrails) do
+                                if not seen[ball] or not ball.Parent then
+                                    pcall(function() if folder then folder:Destroy() end end)
+                                    activeTrails[ball] = nil
+                                end
+                            end
+                        end
+
+                        misc:AddToggle("ball trail", config.ball_trail or false, function(v)
+                            config.ball_trail = v
+                            if v then
+                                if runtimeConnections.ball_trail then
+                                    runtimeConnections.ball_trail:Disconnect()
+                                end
+                                runtimeConnections.ball_trail = heartbeat:Connect(function()
+                                    syncBallTrails()
+                                end)
+                                syncBallTrails()
+                            else
+                                if runtimeConnections.ball_trail then
+                                    runtimeConnections.ball_trail:Disconnect()
+                                    runtimeConnections.ball_trail = nil
+                                end
+                                clearBallTrails()
+                            end
+                            configStorage.save()
+                        end)
+
                         misc:AddToggle("ball stats", config.ball_debug or false, function(ballDebug)
                             config.ball_debug = ballDebug
                             if ballDebug then
                                 ScreenGui = createGuiInstance("ScreenGui", {
                                     Parent = localPlayer:WaitForChild("PlayerGui"),
                                     ResetOnSpawn = false,
+                                    IgnoreGuiInset = true,
+                                    DisplayOrder = 100,
                                 })
                                 local TextLabel = createGuiInstance("TextLabel", {
-                                    Size = createUDim2(0.2, 0, 0.05, 0),
-                                    Position = createUDim2(0.7, 0, 0.1, 0),
-                                    TextSize = 26,
-                                    BackgroundTransparency = 1,
+                                    Size = createUDim2(0, 320, 0, 40),
+                                    Position = createUDim2(0.5, -160, 0.5, -20),
+                                    AnchorPoint = createVector2(0, 0),
+                                    TextSize = 24,
+                                    BackgroundTransparency = 0.35,
+                                    BackgroundColor3 = Color3.fromRGB(0, 0, 0),
                                     TextColor3 = Color3.new(1, 1, 1),
-                                    Font = Enum.Font.Fantasy,
+                                    Font = Enum.Font.GothamBold,
                                     Text = "waiting...",
+                                    ZIndex = 50,
                                     Parent = ScreenGui,
                                 })
-                                local inventoryUnlockManager = {
-                                }
+                                createGuiInstance("UICorner", {
+                                    CornerRadius = createUDim(0, 8),
+                                    Parent = TextLabel,
+                                })
+                                local peakMap = {}
                                 runtimeConnections.ball_stats = heartbeat:Connect(function()
-                                    local primaryValue = ballState.get_all()
-                                    if not controlFlagA then
-                                        return
-                                    end
-                                    if #primaryValue == 0 then
+                                    local balls = ballState.get_all()
+                                    if #balls == 0 then
                                         TextLabel.Text = "waiting..."
                                         TextLabel.TextColor3 = Color3.new(1, 1, 1)
                                         return
                                     end
-                                    local curveController = {
-                                    }
-                                    for _, secondaryValue in primaryValue, nil, nil do
-                                        curveController[secondaryValue] = true
+                                    local aliveSet = {}
+                                    for _, b in balls do aliveSet[b] = true end
+                                    for k in pairs(peakMap) do
+                                        if not aliveSet[k] then peakMap[k] = nil end
                                     end
-                                    for k in inventoryUnlockManager, nil, nil do
-                                        if not curveController[k] then
-                                            inventoryUnlockManager[k] = nil
+                                    local best = 0
+                                    for _, b in balls do
+                                        local z = b:FindFirstChild("zoomies")
+                                        if z then
+                                            local mag = maxValue(peakMap[b] or 0, z.VectorVelocity.Magnitude)
+                                            peakMap[b] = mag
+                                            if mag > best then best = mag end
                                         end
                                     end
-                                    local calculationA = 0
-                                    local secondaryValue = nil
-                                    for _, tertiaryValue in primaryValue, nil, nil do
-                                        local quaternaryValue = tertiaryValue:FindFirstChild("zoomies")
-                                        if quaternaryValue then
-                                            local auxiliaryValue = maxValue(inventoryUnlockManager[tertiaryValue] or 0, quaternaryValue.VectorVelocity.Magnitude)
-                                            inventoryUnlockManager[tertiaryValue] = auxiliaryValue
-                                            if auxiliaryValue > calculationA then
-                                                calculationA = auxiliaryValue
-                                                secondaryValue = tertiaryValue
-                                            end
-                                        end
-                                    end
-                                    if secondaryValue then
-                                        local conditionFlagA = calculationA >= 2200
-                                        TextLabel.Text = formatString("ball velocity: %.0f", calculationA) .. (conditionFlagA and " (LIMIT!)" or "")
-                                        TextLabel.TextColor3 = conditionFlagA and Color3.new(1, 0, 0) or Color3.new(1, 1, 1)
+                                    if best > 0 then
+                                        local lim = best >= 2200
+                                        TextLabel.Text = formatString("ball velocity: %.0f%s", best, lim and " (LIMIT!)" or "")
+                                        TextLabel.TextColor3 = lim and Color3.new(1, 0.25, 0.25) or Color3.new(1, 1, 1)
                                     else
                                         TextLabel.Text = "waiting..."
                                         TextLabel.TextColor3 = Color3.new(1, 1, 1)
@@ -3647,6 +3891,9 @@ do
                             if obj:IsA("Highlight") then
                                 return
                             end
+                            if obj:IsA("Trail") and obj:FindFirstAncestor("OxyTrails") then
+                                return
+                            end
                             if noRenderClasses[obj.ClassName] then
                                 if obj:IsA("ParticleEmitter") or obj:IsA("Beam") or obj:IsA("Trail") then
                                     noRenderStore(obj, { Enabled = false, Transparency = noRenderTransparency })
@@ -3679,9 +3926,19 @@ do
                                     root = root.Parent
                                 end
                                 if root then
+                                    if root.Name == "Balls" or root.Name == "Alive" or root.Name == "Runtime" then
+                                        return
+                                    end
                                     if root.Name:find("PortalFor_") or root.Name:find("WaypointFor_") or noRenderStorage[root.Name] then
                                         return
                                     end
+                                end
+                                if obj.Name == "OxyTrails" or (obj.Parent and obj.Parent.Name == "OxyTrails") then
+                                    return
+                                end
+                                local char = localPlayer.Character
+                                if char and obj:IsDescendantOf(char) then
+                                    return
                                 end
                                 noRenderApply(obj, true, false)
                             elseif (obj:IsA("SurfaceGui") or obj:IsA("BillboardGui")) and noRenderIsWorkspaceStorage(obj) then
@@ -3731,6 +3988,7 @@ do
                                 noRenderProcess(obj)
                             end)
                         end
+
                         misc:AddToggle("no render", config.no_render or false, function(noRender)
                             noRenderEnable(noRender)
                         end)
@@ -3750,6 +4008,8 @@ do
                             GlobalShadows = false,
                             EnvironmentDiffuseScale = 0,
                             EnvironmentSpecularScale = 0,
+                            FogEnd = 200000,
+                            Brightness = 1,
                         }
                         local antiLagTerrainProps = {
                             WaterWaveSize = 0,
@@ -3904,12 +4164,25 @@ do
                         misc:AddToggle("anti-lag", config.antilag or false, function(antiLag)
                             config.antilag = antiLag
                             if antiLag then
+                                pcall(function()
+                                    settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+                                end)
+                                pcall(function()
+                                    settings().Rendering.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level01
+                                end)
+                                pcall(function()
+                                    settings().Rendering.EditQualityLevel = Enum.QualityLevel.Level01
+                                end)
+                                pcall(function()
+                                    UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
+                                end)
                                 chaoticAntiLag(true)
                                 flyteAntiLag(true)
                             else
                                 chaoticAntiLag(false)
                                 flyteAntiLag(false)
                             end
+                            configStorage.save()
                         end)
                     end
                     do

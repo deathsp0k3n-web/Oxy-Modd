@@ -67,6 +67,20 @@ do
                                                 waitTask()
                                             until game:IsLoaded()
                                             localPlayer = Players.LocalPlayer
+
+                                            pcall(function()
+                                                if localPlayer and localPlayer.OnTeleport then
+                                                    localPlayer.OnTeleport:Connect(function()
+                                                        _G.OxyShuttingDown = true
+                                                        _G.oxymod = false
+                                                        pcall(function() local g = getgenv() g.PolarisDeviceSpoofQueueFired = nil g.PolarisDeviceSpoofRun = nil if g.PolarisDeviceSpoofQueue then g.PolarisDeviceSpoofQueue:Disconnect() end g.PolarisDeviceSpoofQueue = nil end)
+
+                                                        pcall(function() config.antilag = false end)
+                                                        pcall(function() if runtimeConnections then for _, c in pairs(runtimeConnections) do pcall(function() if c and c.Disconnect then c:Disconnect() end end) end end end)
+                                                        pcall(function() if ScreenGui and ScreenGui.Destroy then ScreenGui:Destroy() end end)
+                                                    end)
+                                                end
+                                            end)
                                             name = localPlayer.Name
                                             currentCamera = Workspace.CurrentCamera
                                             Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
@@ -166,6 +180,9 @@ do
                                         fflag_auto_load = false,
                                         antilag = false,
                                         no_render = false,
+                                        auto_spam_threshold = 3,
+                                        smart_curve = true,
+                                        adaptive_parry = true,
                                         device_spoof_type = "PC",
                                     }
                                     configStorage.path = configStorage.folder .. "/config.json"
@@ -525,7 +542,7 @@ do
                             end
                             configStorage.save()
                             spawnTask(function()
-                                while _G.oxymod do
+                                while _G.oxymod and not _G.OxyShuttingDown do
                                     waitTask(1)
                                     configStorage.save()
                                 end
@@ -1298,6 +1315,13 @@ do
                                     end
                                     if inputValue then
                                         local quaternaryValue = tick()
+
+                                        if swordAnimationState.active == tertiaryValue then
+                                            local okP = pcall(function() return swordAnimationState.active.IsPlaying end)
+                                            if okP and swordAnimationState.active.IsPlaying then return true end
+                                        end
+                                        if quaternaryValue - (swordAnimationState.lastGrabAt or 0) < 0.12 then return true end
+                                        swordAnimationState.lastGrabAt = quaternaryValue
                                         if quaternaryValue - swordAnimationState.last_spam < swordAnimationState.cancel_delay then
                                             local conditionFlagA = false
                                             if swordAnimationState.active then
@@ -1352,6 +1376,11 @@ do
                                     return true
                                 end
                                 parryController.fire = function(inputValue)
+                                    if _G.OxyShuttingDown then return false end
+
+                                    if parryController.count >= 4 then return false end
+                                    if tick() - (parryController.lastFireAt or 0) < 0.12 then return false end
+                                    parryController.lastFireAt = tick()
                                     local cam = currentCamera or Workspace.CurrentCamera
                                     if config.random_target then
                                         if not inventoryUnlockManager.current then
@@ -1389,6 +1418,7 @@ do
                                     local fired = false
                                     if next(eventCapture.captured) ~= nil then
                                         swordAnimationState.grab(inputValue)
+
                                         for remote, captured in eventCapture.captured, nil, nil do
                                             local seed = captured[2]
                                             local token = eventCapture.polygon(seed)
@@ -1400,6 +1430,7 @@ do
                                                 ok = pcall(function() remote:InvokeServer(unpack(args)) end)
                                             end
                                             if ok then fired = true end
+                                            break
                                         end
                                     end
                                     if not fired then
@@ -1425,9 +1456,6 @@ do
                                             parryController.first_signal:Fire(0.5, curveCFrame, targets, coordinates, false)
                                             if inputValue then swordAnimationState.grab(true) end
                                         end
-                                    end
-                                    if parryController.count > 7 then
-                                        return false
                                     end
                                     parryController.count = parryController.count + 1
                                     delayTask(0.5, function()
@@ -1496,7 +1524,6 @@ do
                                 local tth = dist / speed - ping / 1000
                                 ballState.state.LerpRadians = helperFunction(ballState.state.LerpRadians, toRadians(arcSin(clampValue(dot, -1, 1))), 0.7)
 
-                                -- HUGE curve: always detect, even close (anticurve cases)
                                 if lateralRatio > 0.58 and dot < 0.25 then
                                     return true
                                 end
@@ -1507,7 +1534,6 @@ do
                                     return true
                                 end
 
-                                -- mild curve: only mid/far to avoid FP in normal close trades
                                 if dist < 8 then
                                     return false
                                 end
@@ -1616,9 +1642,12 @@ do
                                     local TextLabel = createGuiInstance("TextLabel", {
                                         Size = createUDim2(1, 0, 1, 0),
                                         TextColor3 = colorFromRGB(255, 255, 255),
-                                        TextSize = 10,
+                                        TextSize = 11,
                                         TextWrapped = false,
                                         BackgroundTransparency = 1,
+                                        BorderSizePixel = 0,
+                                        Font = Enum.Font.Code,
+                                        TextStrokeTransparency = 0.5,
                                         TextXAlignment = Enum.TextXAlignment.Center,
                                         TextYAlignment = Enum.TextYAlignment.Center,
                                         Parent = BillboardGui,
@@ -1630,7 +1659,7 @@ do
                                     end
                                     local function updateAbilityLabel()
                                         local attribute = inputValue:GetAttribute("EquippedAbility")
-                                        TextLabel.Text = attribute and inputValue.DisplayName .. " [" .. attribute .. "]" or inputValue.DisplayName
+                                        TextLabel.Text = attribute and string.upper(inputValue.DisplayName) .. ": " .. string.upper(attribute) or string.upper(inputValue.DisplayName)
                                         TextLabel.Visible = config.ability_esp or false
                                     end
                                     updateAbilityLabel()
@@ -1664,7 +1693,12 @@ do
                                 end)
                             end
                             abilityEspState.init()
+
+                            parryState._curveHistory = parryState._curveHistory or {}
+                            parryState._adaptive = parryState._adaptive or { pingEMA = nil, speedEMA = nil, lastParryAt = 0, recentHits = {}, curveBias = 0 }
+                            parryState._curveConfirm = parryState._curveConfirm or { kind = "straight", count = 0 }
                             parryState.check = function()
+                                if _G.OxyShuttingDown then return end
                                 if triggerbotState.busy then
                                     return
                                 end
@@ -1682,9 +1716,83 @@ do
                                 local pingStuds = clampValue(ping / 100, 5, 18)
                                 local tornado = runtime:FindFirstChild("Tornado")
                                 local tornadoTime = tornado and (tornado:GetAttribute("TornadoTime") or 1)
+
+                                local curveHistory = parryState._curveHistory
+                                local adaptiveState = parryState._adaptive
+                                local curveConfirm = parryState._curveConfirm
+                                local function smartCurveClassify(ball, vel, ballPos, pos)
+
+                                    local now2 = tick()
+                                    local entry = { t = now2, v = vel, p = ballPos }
+                                    table.insert(curveHistory, entry)
+                                    if #curveHistory > 12 then table.remove(curveHistory, 1) end
+                                    if #curveHistory < 3 then return "straight", 0, 0 end
+
+                                    local first = curveHistory[1].v
+                                    local last = vel
+                                    local angle = 0
+                                    if first.Magnitude > 1 and last.Magnitude > 1 then angle = math.acos(math.clamp(first.Unit:Dot(last.Unit), -1, 1)) end
+                                    local toP = (pos - ballPos)
+                                    local lat = 0
+                                    if toP.Magnitude > 0.1 and vel.Magnitude > 1 then local u = toP.Unit lat = (vel - u * vel:Dot(u)).Magnitude / vel.Magnitude end
+
+                                    local dt = math.max(now2 - curveHistory[1].t, 0.001)
+                                    local curvature = angle / dt
+
+                                    local accel = (vel - first) / dt
+                                    local rel = ballPos - pos
+                                    local a = vel:Dot(vel) + 2 * rel:Dot(accel) + 0
+                                    local b = 2 * rel:Dot(vel)
+                                    local tStar = 0
+                                    if a > 0.01 then tStar = math.clamp(-b / (2 * a), 0, 1.0) end
+                                    local predPos = ballPos + vel * tStar + accel * (0.5 * tStar * tStar)
+                                    local missDist = (predPos - pos).Magnitude
+                                    parryState._missDist = missDist
+                                    parryState._tStar = tStar
+                                    if missDist < 2.5 and tStar < 0.35 and curvature > 0.8 then
+                                        return "hard_curve", 0.95, curvature
+                                    end
+                                    if missDist < 3.5 and tStar < 0.4 and curvature > 1.8 then
+                                        return "medium_curve", 0.85, curvature
+                                    end
+                                    local kind, conf = "straight", 0
+                                    if curvature > 6 and lat > 0.55 then kind, conf = "hard_curve", 0.95
+                                    elseif curvature > 3.5 and lat > 0.45 then kind, conf = "medium_curve", 0.8
+                                    elseif curvature > 1.8 and lat > 0.32 then kind, conf = "soft_curve", 0.6
+                                    elseif lat > 0.5 then kind, conf = "late_curve", 0.75
+                                    elseif angle > 0.6 then kind, conf = "flick_curve", 0.7
+                                    else kind, conf = "straight", 0.3 end
+                                    return kind, conf, curvature
+                                end
+
+                                local function adaptiveFactors(speed, pingMs)
+                                    adaptiveState.pingEMA = adaptiveState.pingEMA and (adaptiveState.pingEMA * 0.85 + pingMs * 0.15) or pingMs
+                                    adaptiveState.speedEMA = adaptiveState.speedEMA and (adaptiveState.speedEMA * 0.85 + speed * 0.15) or speed
+                                    local pingF = math.clamp((adaptiveState.pingEMA or pingMs) / 1000, 0, 0.2)
+                                    local speedF = math.clamp((adaptiveState.speedEMA or speed) / 400, 0, 1)
+
+                                    return math.min(1 + pingF * 2 + speedF * 0.35, 1.25), math.clamp(1 - speedF * 0.45 - pingF, 0.45, 1)
+                                end
+                                local function adaptiveTiming(speed, pingMs, kind, conf, dist)
+
+                                    adaptiveState.pingEMA = adaptiveState.pingEMA and (adaptiveState.pingEMA * 0.8 + pingMs * 0.2) or pingMs
+                                    adaptiveState.speedEMA = adaptiveState.speedEMA and (adaptiveState.speedEMA * 0.75 + speed * 0.25) or speed
+                                    local ping = adaptiveState.pingEMA or pingMs
+                                    local spd = adaptiveState.speedEMA or speed
+
+                                    local pingComp = math.clamp(ping / 1000, 0, 0.12)
+
+                                    local speedComp = math.clamp((spd - 60) / 600, -0.08, 0.12)
+
+                                    local curveAdj = 0
+                                    if kind ~= "straight" then curveAdj = -0.06 * conf + adaptiveState.curveBias end
+                                    if dist < 12 and kind ~= "straight" then curveAdj = curveAdj - 0.04 end
+                                    return pingComp + speedComp + curveAdj
+                                end
                                 local slider = clampValue(config.accuracy or 100, 1, 100)
                                 local loose = 1 - (slider / 100)
                                 local acc = 0.7 + (slider / 100) * 0.9
+                                                local perfectMode = slider >= 85
                                 for _, ball in ballState.get_all() do
                                     if ball then
                                         local zoomies = ball:FindFirstChild("zoomies")
@@ -1703,9 +1811,25 @@ do
                                                 end
                                                 if not (tornado and now - ballState.state.AerodynamicTime < (tornadoTime or 1) + 0.314159) then
                                                     local isCurve = ballState.curved(ball)
+                                                    local _kind, _conf, _curv = smartCurveClassify(ball, zoomies.VectorVelocity, ballPos, position)
+
+                                                    if _kind ~= "straight" then
+                                                        if curveConfirm.kind == _kind then curveConfirm.count = curveConfirm.count + 1 else curveConfirm.kind = _kind curveConfirm.count = 1 end
+                                                        local need = (_kind == "soft_curve" or _kind == "flick_curve") and 2 or 1
+                                                        if curveConfirm.count >= need then isCurve = true end
+                                                    else
+                                                        curveConfirm.kind = "straight" curveConfirm.count = 0
+                                                    end
+
                                                     local speedFactor = (2.4 + minValue(maxValue(speed - 9.5, 0), 650) * 0.002) * acc
-                                                    local reach = pingStuds + maxValue(speed / maxValue(speedFactor, 0.35), 9.5)
+                                                    local _reachMul, _spamCdMul = adaptiveFactors(speed, dataPing:GetValue())
+                                                    local reach = (pingStuds + maxValue(speed / maxValue(speedFactor, 0.35), 9.5)) * _reachMul
+
+                                                    do local _adj = adaptiveTiming(speed, dataPing:GetValue(), _kind, _conf, dist) if slider >= 85 then _adj = math.min(_adj, 0.02) end reach = reach * (1 + _adj) end
+                                                    if _kind == "hard_curve" then reach = reach * 0.70 elseif _kind == "medium_curve" then reach = reach * 0.80 elseif _kind == "soft_curve" then reach = reach * 0.90 end
                                                     reach = reach + loose * 4.5
+                                                    if perfectMode then reach = reach * 0.85 end
+                                                    reach = reach * (1.15 - (slider / 100) * 0.35)
 
                                                     if isCurve then
                                                         local toPlayer = position - ballPos
@@ -1715,29 +1839,37 @@ do
                                                             local u = toPlayer.Unit
                                                             lat = (v - u * v:Dot(u)).Magnitude / v.Magnitude
                                                         end
-                                                        -- bigger curve => later parry (stronger anticurve)
-                                                        local curveMul = 0.34 + (slider / 100) * 0.14
+
+                                                        local curveMul = 0.26 + (slider / 100) * 0.10
+                                                        if perfectMode then curveMul = curveMul * 0.7 end
+
+                                                        if speed > 120 then curveMul = math.max(curveMul, 0.55) end
+                                                        if speed > 200 then curveMul = math.max(curveMul, 0.70) end
                                                         if lat > 0.55 then
-                                                            curveMul = curveMul * 0.72
+                                                            curveMul = curveMul * 0.62
                                                         elseif lat > 0.45 then
-                                                            curveMul = curveMul * 0.82
+                                                            curveMul = curveMul * 0.72
                                                         end
-                                                        -- close + huge curve: even later
+
                                                         if dist < 12 and lat > 0.5 then
                                                             curveMul = curveMul * 0.75
                                                         end
                                                         reach = reach * curveMul
-                                                        if dist <= reach then
+
+                                                        local _radial = 0
+                                                        do local _toP = position - ballPos if _toP.Magnitude > 0.1 and zoomies.VectorVelocity.Magnitude > 1 then _radial = math.max(_toP.Unit:Dot(zoomies.VectorVelocity), 0) end end
+                                                        local _tth = _radial > 1 and (dist / _radial) or 999
+                                                        if dist <= reach and _tth < (perfectMode and 0.35 or 0.22) then
                                                             parryController.fire()
                                                             parryState.debounce = true
-                                                            parryState.until_at = now + 1
+                                                            parryState.until_at = now + (perfectMode and 0.12 or 0.35)
                                                             return
                                                         end
                                                     else
                                                         if dist <= reach then
                                                             parryController.fire()
                                                             parryState.debounce = true
-                                                            parryState.until_at = now + 1
+                                                            parryState.until_at = now + (perfectMode and 0.12 or 0.35)
                                                             return
                                                         end
                                                     end
@@ -1775,7 +1907,9 @@ do
                                 local magnitude2 = calculationA.Magnitude
                                 local secondaryValue = calculationA.Unit:Dot(primaryValue.AssemblyLinearVelocity.Unit)
                                 local tertiaryValue = ballState.curved()
-                                if magnitude < 15 and magnitude2 < 15 and secondaryValue > -0.25 and tertiaryValue then
+
+                                local _tgt = primaryValue:GetAttribute("target")
+                                if magnitude < 15 and magnitude2 < 15 and secondaryValue > -0.25 and tertiaryValue and _tgt == name then
                                     parryController.fire()
                                 end
                             end)
@@ -2031,6 +2165,9 @@ do
                         end
 
                         spamController.auto_check = function()
+                            if _G.OxyShuttingDown then return end
+
+                            do local _b = ballState.get() local _thr = math.clamp(((config.auto_spam_threshold or 3) - 1) / 4, 0, 1) if _b and _b:FindFirstChild("zoomies") then local _s = _b.zoomies.VectorVelocity.Magnitude local _need = 20 + _thr * 90 if _s < _need and not ballState.curved(_b) then return end end end
                             local ball = ballState.get()
                             if not ball then
                                 spamController.clashUntil = 0
@@ -2070,6 +2207,7 @@ do
                                 enemyDist = localPlayer:DistanceFromCharacter(target.PrimaryPart.Position)
                             end
 
+                            _spamSpeedF = math.clamp(vel and vel.Magnitude / 400 or 0, 0, 1)
                             local st = spamController.successTimes
                             local si = 1
                             while si <= #st do
@@ -2108,23 +2246,24 @@ do
                             spamController.prevBallDist = ballDist
 
                             local pingSec = clampValue(dataPing:GetValue() / 1000, 0.004, 0.30)
-                            local predictedDist = ballDist - radialSpeed * (pingSec + 0.014)
+
+                            local _spamSpeedF = 0
+                            local predictedDist = ballDist - radialSpeed * (pingSec + 0.06)
                             spamController.lastVel = vel
 
-                            -- curve-aware dynamic thresholds
                             local maxDist, maxPred, minDot, minClose, fireCd
                             if isCurve and not highCpsClose then
-                                maxDist = 5.2 + clampValue(speed / 500, 0, 1.2) + pingSec * 3
-                                maxPred = 4.4 + clampValue(speed / 550, 0, 1.0) + pingSec * 3.5
+                                maxDist = 6.7 + clampValue(speed / 500, 0, 1.2) + pingSec * 3
+                                maxPred = 5.9 + clampValue(speed / 550, 0, 1.0) + pingSec * 3.5
                                 minDot = 0.12
                                 minClose = 0.55
-                                fireCd = 0.016
+                                fireCd = 0.016 * math.clamp(1 - _spamSpeedF * 0.1, 0.9, 1)
                             else
-                                maxDist = 8.5 + clampValue(speed / 300, 0, 2.0) + pingSec * 6
-                                maxPred = 7.8 + clampValue(speed / 340, 0, 2.0) + pingSec * 7
+                                maxDist = 10.0 + clampValue(speed / 300, 0, 2.0) + pingSec * 6
+                                maxPred = 9.3 + clampValue(speed / 340, 0, 2.0) + pingSec * 7
                                 minDot = 0.0
                                 minClose = 0.05
-                                fireCd = highCpsClose and 0.008 or 0.010
+                                fireCd = (highCpsClose and 0.005 or 0.006) * math.clamp(1 - _spamSpeedF * 0.1, 0.9, 1)
                             end
 
                             if isTarget then
@@ -2163,13 +2302,21 @@ do
                             if ballDist > maxDist then return end
                             if predictedDist > maxPred then return end
                             if dot < minDot then return end
-                            if closingRate < minClose and ballDist > 5 then return end
+                            if closingRate < minClose and ballDist > 5 and speed < 80 and predictedDist > 5 then return end
                             if enemyDist > 40 then return end
 
                             local timeToHit = radialSpeed > 1 and (math.max(predictedDist, 0.1) / radialSpeed) or math.huge
-                            local reactMul = isCurve and 1.15 or 2.0
+                            local reactMul = isCurve and 1.0 or 1.0
                             if timeToHit > (pingSec + 0.012) * reactMul and ballDist > (isCurve and 3.5 or 4.0) then return end
 
+                            if timeToHit <= pingSec + 0.09 and ballDist <= 12 and enemyDist <= 40 and isTarget then
+                                spamController.lastAutoFire = now
+                                spamController.last_auto = now
+                                spamController.clashUntil = now + (isCurve and 0.35 or 0.50)
+                                spamController.nextFireAt = now + fireCd
+                                parryController.fire(true)
+                                return
+                            end
                             if now - spamController.lastAutoFire < fireCd then return end
 
                             spamController.lastAutoFire = now
@@ -2182,13 +2329,15 @@ do
                         spamController.set_auto = function(autoSpam)
                             config.auto_spam = autoSpam
                             if autoSpam then
-                                runtimeConnections.auto_spam = heartbeat:Connect(spamController.auto_check)
+                                runtimeConnections.auto_spam = postSimulation:Connect(spamController.auto_check)
                             elseif runtimeConnections.auto_spam then
                                 runtimeConnections.auto_spam:Disconnect()
                                 runtimeConnections.auto_spam = nil
                             end
                         end
                         spam:AddToggle("auto spam", config.auto_spam or false, spamController.set_auto)
+                        if config.auto_spam_threshold and config.auto_spam_threshold > 5 then config.auto_spam_threshold = math.clamp(math.floor(config.auto_spam_threshold / 20) + 1, 1, 5) end
+                        spam:AddSlider("auto spam threshold", 1, 5, config.auto_spam_threshold or 3, function(v) config.auto_spam_threshold = v end)
 
                         UserInputService.InputBegan:Connect(function(input, gameProcessed)
                             if gameProcessed then
@@ -3614,10 +3763,9 @@ do
                         local activeTrails = {}
 
                         local function clearBallTrails()
-                            for _, t in pairs(activeTrails) do
-                                pcall(function()
-                                    if t and t.Parent then t:Destroy() end
-                                end)
+                            for _, v in pairs(activeTrails) do
+                                local f = v and (v.folder or v)
+                                pcall(function() if f and f.Parent then f:Destroy() end end)
                             end
                             table.clear(activeTrails)
                         end
@@ -3653,47 +3801,34 @@ do
                             local folder = Instance.new("Folder")
                             folder.Name = "OxyTrails"
                             folder.Parent = ball
-                            local a1 = Instance.new("Attachment")
-                            a1.Name = "T0"
-                            a1.Position = Vector3.new(0, 0.55, 0)
-                            a1.Parent = part
-                            local a2 = Instance.new("Attachment")
-                            a2.Name = "T1"
-                            a2.Position = Vector3.new(0, -0.55, 0)
-                            a2.Parent = part
-                            local a3 = Instance.new("Attachment")
-                            a3.Name = "T2"
-                            a3.Position = Vector3.new(0.45, 0.25, 0)
-                            a3.Parent = part
-                            local a4 = Instance.new("Attachment")
-                            a4.Name = "T3"
-                            a4.Position = Vector3.new(-0.45, -0.25, 0)
-                            a4.Parent = part
-                            local a5 = Instance.new("Attachment")
-                            a5.Name = "T4"
-                            a5.Position = Vector3.new(0.25, 0.45, 0.35)
-                            a5.Parent = part
-                            local a6 = Instance.new("Attachment")
-                            a6.Name = "T5"
-                            a6.Position = Vector3.new(-0.25, -0.45, -0.35)
-                            a6.Parent = part
-                            local a7 = Instance.new("Attachment")
-                            a7.Name = "T6"
-                            a7.Position = Vector3.new(-0.35, 0.35, 0.25)
-                            a7.Parent = part
-                            local a8 = Instance.new("Attachment")
-                            a8.Name = "T7"
-                            a8.Position = Vector3.new(0.35, -0.35, -0.25)
-                            a8.Parent = part
-                            local trails = {
-                                makeTrail(folder, a1, a2, 1.1, 0.15),
-                                makeTrail(folder, a3, a4, 0.9, 0.12),
-                                makeTrail(folder, a5, a6, 0.85, 0.1),
-                                makeTrail(folder, a7, a8, 0.8, 0.1),
-                            }
-                            activeTrails[ball] = folder
-                        end
 
+                            local mistColors = {
+                                Color3.fromRGB(255,255,255), Color3.fromRGB(190,220,255),
+                                Color3.fromRGB(170,200,255), Color3.fromRGB(220,190,255),
+                                Color3.fromRGB(255,255,255), Color3.fromRGB(160,210,255),
+                                Color3.fromRGB(200,190,255), Color3.fromRGB(255,240,255),
+                                Color3.fromRGB(180,230,255),
+                            }
+                            local atts = {}
+                            for i = 1, 9 do
+                                local ang = (i - 1) / 9 * math.pi * 2
+                                local r = 0.55
+                                local a1 = Instance.new("Attachment"); a1.Name = "M" .. i .. "A"
+                                a1.Position = Vector3.new(math.cos(ang) * r, math.sin(ang) * r, 0); a1.Parent = part
+                                local a2 = Instance.new("Attachment"); a2.Name = "M" .. i .. "B"
+                                a2.Position = Vector3.new(math.cos(ang) * r * 0.6, math.sin(ang) * r * 0.6 - 0.4, 0); a2.Parent = part
+                                atts[i] = { a1 = a1, a2 = a2, baseY1 = a1.Position.Y, baseY2 = a2.Position.Y, phase = (i - 1) / 9 * math.pi * 2 }
+                                local tr = Instance.new("Trail")
+                                tr.Attachment0 = a1; tr.Attachment1 = a2
+                                tr.Color = ColorSequence.new(mistColors[i])
+                                tr.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0.55), NumberSequenceKeypoint.new(0.5, 0.75), NumberSequenceKeypoint.new(1, 1) })
+                                tr.Lifetime = 0.55; tr.MinLength = 0.05; tr.MaxLength = 12
+                                tr.WidthScale = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1.2), NumberSequenceKeypoint.new(1, 0.05) })
+                                tr.FaceCamera = true; tr.LightEmission = 0.9; tr.LightInfluence = 0
+                                tr.Parent = folder
+                            end
+                            activeTrails[ball] = { folder = folder, atts = atts }
+                        end
                         local function syncBallTrails()
                             if not config.ball_trail then
                                 clearBallTrails()
@@ -3704,7 +3839,19 @@ do
                                 seen[ball] = true
                                 attachBallTrails(ball)
                             end
-                            for ball, folder in pairs(activeTrails) do
+
+                            local wt = tick()
+                            for _, v in pairs(activeTrails) do
+                                if v and v.atts then
+                                    for _, a in ipairs(v.atts) do
+                                        local w = math.sin(wt * 3.2 + a.phase) * 0.35
+                                        pcall(function() a.a1.Position = Vector3.new(a.a1.Position.X, a.baseY1 + w, a.a1.Position.Z) end)
+                                        pcall(function() a.a2.Position = Vector3.new(a.a2.Position.X, a.baseY2 + w * 0.6, a.a2.Position.Z) end)
+                                    end
+                                end
+                            end
+                            for ball, v in pairs(activeTrails) do
+                                local folder = v and (v.folder or v)
                                 if not seen[ball] or not ball.Parent then
                                     pcall(function() if folder then folder:Destroy() end end)
                                     activeTrails[ball] = nil
@@ -3742,27 +3889,26 @@ do
                                     DisplayOrder = 100,
                                 })
                                 local TextLabel = createGuiInstance("TextLabel", {
-                                    Size = createUDim2(0, 320, 0, 40),
-                                    Position = createUDim2(0.5, -160, 0.5, -20),
+                                    Size = createUDim2(0, 200, 0, 18),
+                                    Position = createUDim2(0.5, -100, 0, 8),
                                     AnchorPoint = createVector2(0, 0),
-                                    TextSize = 24,
-                                    BackgroundTransparency = 0.35,
-                                    BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+                                    TextSize = 12,
+                                    BackgroundTransparency = 1,
+                                    BorderSizePixel = 0,
                                     TextColor3 = Color3.new(1, 1, 1),
-                                    Font = Enum.Font.GothamBold,
-                                    Text = "waiting...",
+                                    Font = Enum.Font.Code,
+                                    TextStrokeTransparency = 0.5,
+                                    TextXAlignment = Enum.TextXAlignment.Center,
+                                    TextYAlignment = Enum.TextYAlignment.Center,
+                                    Text = "ball: 0",
                                     ZIndex = 50,
                                     Parent = ScreenGui,
-                                })
-                                createGuiInstance("UICorner", {
-                                    CornerRadius = createUDim(0, 8),
-                                    Parent = TextLabel,
                                 })
                                 local peakMap = {}
                                 runtimeConnections.ball_stats = heartbeat:Connect(function()
                                     local balls = ballState.get_all()
                                     if #balls == 0 then
-                                        TextLabel.Text = "waiting..."
+                                        TextLabel.Text = "BALL: 0"
                                         TextLabel.TextColor3 = Color3.new(1, 1, 1)
                                         return
                                     end
@@ -3782,10 +3928,10 @@ do
                                     end
                                     if best > 0 then
                                         local lim = best >= 2200
-                                        TextLabel.Text = formatString("ball velocity: %.0f%s", best, lim and " (LIMIT!)" or "")
+                                        TextLabel.Text = formatString("BALL: %.0f", best)
                                         TextLabel.TextColor3 = lim and Color3.new(1, 0.25, 0.25) or Color3.new(1, 1, 1)
                                     else
-                                        TextLabel.Text = "waiting..."
+                                        TextLabel.Text = "BALL: 0"
                                         TextLabel.TextColor3 = Color3.new(1, 1, 1)
                                     end
                                 end)
@@ -3840,6 +3986,19 @@ do
                             "Workspace.Rhythm.Track",
                         }
                         local noRenderNeighbors = {}
+
+                        local noRenderVFXNames = { "Emote", "Emotes", "Dance", "Explosion", "Explosions", "Blast", "Shockwave", "Sword", "Swords", "Slash", "AeroDynamicSlashVFX", "Trail", "Trails", "Particle", "Firework", "Confetti", "Aura", "Sparkle", "VFX", "Effect", "Effects", "Beam", "Ring", "Flash", "Smoke", "DebrisVFX" }
+                        local function noRenderIsVFX(obj)
+                            local n = obj.Name:lower()
+                            for _, pat in ipairs(noRenderVFXNames) do if n:find(pat:lower(), 1, true) then return true end end
+                            return obj:IsA("ParticleEmitter") or obj:IsA("Beam") or obj:IsA("Trail") or obj:IsA("Fire") or obj:IsA("Smoke") or obj:IsA("Sparkles") or obj:IsA("Explosion") or obj:IsA("Attachment") and (obj.Parent and obj.Parent.Name:lower():find("vfx"))
+                        end
+                        local function noRenderKillVFX(obj)
+                            if not config.no_render then return end
+                            if obj:IsDescendantOf(workspace.Balls) or obj:IsDescendantOf(workspace.Alive) then return end
+                            if noRenderIsVFX(obj) then pcall(function() if obj:IsA("ParticleEmitter") then obj:Clear() obj.Enabled = false elseif obj:IsA("Explosion") then obj:Destroy() elseif obj:IsA("BasePart") and (obj.Name:lower():find("vfx") or obj.Name:lower():find("emote") or obj.Name:lower():find("explosion")) then obj:Destroy() else obj.Enabled = false end end) end
+                        end
+
                         local function noRenderIsSound(obj)
                             local className = obj.ClassName
                             return className == "Sound" or className:find("Audio", 1, true) ~= nil
@@ -3936,6 +4095,7 @@ do
                                 if obj.Name == "OxyTrails" or (obj.Parent and obj.Parent.Name == "OxyTrails") then
                                     return
                                 end
+                                noRenderKillVFX(obj)
                                 local char = localPlayer.Character
                                 if char and obj:IsDescendantOf(char) then
                                     return
@@ -3974,6 +4134,7 @@ do
                                 noRenderProcess(obj)
                             end
                             noRenderConnections[#noRenderConnections + 1] = workspace.DescendantAdded:Connect(function(obj)
+                                noRenderKillVFX(obj)
                                 if not config.no_render then
                                     return
                                 end
@@ -4018,7 +4179,7 @@ do
                         }
                         local function restoreAntiLag()
                             for instance, props in pairs(antiLagOriginals) do
-                                if instance.Parent then
+                                if instance then
                                     for prop, value in pairs(props) do
                                         pcall(function()
                                             instance[prop] = value
@@ -4037,7 +4198,8 @@ do
                                 if not antiLagOriginals[lighting] then
                                     antiLagOriginals[lighting] = {}
                                 end
-                                antiLagOriginals[lighting][prop] = lighting[prop]
+
+                                if antiLagOriginals[lighting][prop] == nil then antiLagOriginals[lighting][prop] = lighting[prop] end
                                 pcall(function()
                                     lighting[prop] = value
                                 end)
@@ -4048,7 +4210,7 @@ do
                                     if not antiLagOriginals[terrain] then
                                         antiLagOriginals[terrain] = {}
                                     end
-                                    antiLagOriginals[terrain][prop] = terrain[prop]
+                                    if antiLagOriginals[terrain][prop] == nil then antiLagOriginals[terrain][prop] = terrain[prop] end
                                     pcall(function()
                                         terrain[prop] = value
                                     end)
@@ -4059,7 +4221,7 @@ do
                                     if not antiLagOriginals[obj] then
                                         antiLagOriginals[obj] = {}
                                     end
-                                    antiLagOriginals[obj].Enabled = obj.Enabled
+                                    if antiLagOriginals[obj].Enabled == nil then antiLagOriginals[obj].Enabled = obj.Enabled end
                                     pcall(function()
                                         obj.Enabled = false
                                     end)
@@ -4070,7 +4232,7 @@ do
                                     if not antiLagOriginals[obj] then
                                         antiLagOriginals[obj] = {}
                                     end
-                                    antiLagOriginals[obj].Enabled = obj.Enabled
+                                    if antiLagOriginals[obj].Enabled == nil then antiLagOriginals[obj].Enabled = obj.Enabled end
                                     pcall(function()
                                         obj.Enabled = false
                                     end)
@@ -4095,7 +4257,7 @@ do
                         local flyteAntiLagConnections = {}
                         local function flyteRestoreAntiLag()
                             for vertex, particle in pairs(flyteAntiLagOriginals) do
-                                if vertex.Parent then
+                                if vertex then
                                     for prop, value in pairs(particle) do
                                         pcall(function()
                                             vertex[prop] = value
@@ -4115,7 +4277,14 @@ do
                                 if not flyteAntiLagOriginals[obj] then
                                     flyteAntiLagOriginals[obj] = {}
                                 end
-                                flyteAntiLagOriginals[obj][prop] = obj[prop]
+
+                                if flyteAntiLagOriginals[obj][prop] == nil then
+                                    if antiLagOriginals[obj] and antiLagOriginals[obj][prop] ~= nil then
+                                        flyteAntiLagOriginals[obj][prop] = antiLagOriginals[obj][prop]
+                                    else
+                                        flyteAntiLagOriginals[obj][prop] = obj[prop]
+                                    end
+                                end
                                 pcall(function()
                                     obj[prop] = value
                                 end)
@@ -4161,9 +4330,27 @@ do
                                 flyteUnhookAntiLag()
                             end
                         end
-                        misc:AddToggle("anti-lag", config.antilag or false, function(antiLag)
+
+                        local antiLagSavedQuality = nil
+
+                        config.antilag = false
+                        local antiLagActive = false
+                        local antiLagLastToggleAt = 0
+                        misc:AddToggle("anti-lag", false, function(antiLag)
+
+                            if antiLag == antiLagActive then return end
+                            if tick() - antiLagLastToggleAt < 0.15 then return end
+                            antiLagLastToggleAt = tick()
+                            antiLagActive = antiLag
                             config.antilag = antiLag
                             if antiLag then
+                                if not antiLagSavedQuality then
+                                    antiLagSavedQuality = {
+                                        QualityLevel = pcall(function() return settings().Rendering.QualityLevel end) and settings().Rendering.QualityLevel or Enum.QualityLevel.Automatic,
+                                        MeshDetail = pcall(function() return settings().Rendering.MeshPartDetailLevel end) and settings().Rendering.MeshPartDetailLevel or Enum.MeshPartDetailLevel.Level04,
+                                        SavedQuality = pcall(function() return UserSettings():GetService("UserGameSettings").SavedQualityLevel end) and UserSettings():GetService("UserGameSettings").SavedQualityLevel or Enum.SavedQualitySetting.Automatic,
+                                    }
+                                end
                                 pcall(function()
                                     settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
                                 end)
@@ -4179,8 +4366,29 @@ do
                                 chaoticAntiLag(true)
                                 flyteAntiLag(true)
                             else
-                                chaoticAntiLag(false)
+
                                 flyteAntiLag(false)
+                                chaoticAntiLag(false)
+
+                                for _, d in ipairs({0.15, 0.35, 0.6}) do
+                                    delayTask(d, function()
+                                        if not config.antilag then
+                                            pcall(flyteAntiLag, false)
+                                            pcall(chaoticAntiLag, false)
+                                            pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end)
+                                            pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualitySetting.Automatic end)
+                                        end
+                                    end)
+                                end
+                                if antiLagSavedQuality then
+                                    pcall(function() settings().Rendering.QualityLevel = antiLagSavedQuality.QualityLevel end)
+                                    pcall(function() settings().Rendering.MeshPartDetailLevel = antiLagSavedQuality.MeshDetail end)
+                                    pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel = antiLagSavedQuality.SavedQuality end)
+                                    antiLagSavedQuality = nil
+                                else
+                                    pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic end)
+                                    pcall(function() UserSettings():GetService("UserGameSettings").SavedQualityLevel = Enum.SavedQualitySetting.Automatic end)
+                                end
                             end
                             configStorage.save()
                         end)
@@ -4204,6 +4412,11 @@ do
                                 if Environment.PolarisDeviceSpoofQueue then
                                     Environment.PolarisDeviceSpoofQueue:Disconnect()
                                 end
+                                -- FIX: one-shot only. Re-queueing on every hop is what got
+                                -- flagged/kicked on serverhop. After the first teleport this
+                                -- handler disconnects itself and never queues again.
+                                if Environment.PolarisDeviceSpoofQueueFired then return end
+                                Environment.PolarisDeviceSpoofQueueFired = true
                                 local Queued = false
                                 Environment.PolarisDeviceSpoofQueue = Player.OnTeleport:Connect(function()
                                     if not Queued then
@@ -4234,7 +4447,8 @@ do
                                         end)
                                         if not Success then
                                             Environment.PolarisDeviceSpoofRun = nil
-                                            error(Result, 0)
+                                            -- FIX: was error(Result,0) here - an error on the teleport path
+                                            -- can abort the teleport / kick. Swallow it, spoof just wont apply.
                                         end
                                         Environment.PolarisDeviceSpoofApplied = {Device = Device, JobId = game.JobId}
                                     end)
@@ -4263,9 +4477,8 @@ do
                                 globalEnvironment.PolarisDeviceSpoofQueue:Disconnect()
                                 globalEnvironment.PolarisDeviceSpoofQueue = nil
                             end
-                            if queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport) then
-                                (queue_on_teleport or queueonteleport or syn.queue_on_teleport or fluxus.queue_on_teleport)(formatted)
-                            end
+
+                            pcall(function() local g = getgenv() g.PolarisDeviceSpoofQueueFired = nil g.PolarisDeviceSpoofQueue = nil end)
                             notificationService:notify({
                                 title = "device spoof",
                                 content = "device spoof applied, rejoin to take effect",
@@ -4273,22 +4486,20 @@ do
                             })
                         end)
                         deviceSpoofTab:AddButton("rejoin", function()
-                            notificationService:notify({
-                                title = "device spoof",
-                                content = "rejoining...",
-                                duration = 1,
-                            })
-                            task.wait(0.2)
-                            if not pcall(teleportService.TeleportToPlaceInstance, teleportService, game.PlaceId, game.JobId, localPlayer) then
-                                game:GetService("ExperienceService"):LaunchExperience({ placeId = game.PlaceId, gameInstanceId = game.JobId })
-                            end
+                            notificationService:notify({ title = "device spoof", content = "rejoining...", duration = 1 })
+                            _G.OxyShuttingDown = true
+                            _G.oxymod = false
+                            pcall(function() local g = getgenv() g.PolarisDeviceSpoofQueueFired = nil g.PolarisDeviceSpoofRun = nil if g.PolarisDeviceSpoofQueue then g.PolarisDeviceSpoofQueue:Disconnect() end g.PolarisDeviceSpoofQueue = nil end)
+                            pcall(function() if runtimeConnections then for _, c in pairs(runtimeConnections) do pcall(function() if c and c.Disconnect then c:Disconnect() end end) end end end)
+                            pcall(function() if ScreenGui and ScreenGui.Destroy then ScreenGui:Destroy() end end)
+                            task.wait(0.5)
+                            pcall(teleportService.Teleport, teleportService, game.PlaceId, localPlayer)
                         end)
                     end
                     return
                 end
-                while true do
 
-                end
+                while true do task.wait(3600) end
             end
         end
     end
